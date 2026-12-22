@@ -1,0 +1,22 @@
+# Secrets & local database
+backend/.env
+backend/buddy.db
+*.db
+*.sqlite
+*.sqlite3
+
+# Python virtual environment & cache
+backend/.venv/
+__pycache__/
+*.py[cod]
+
+# Node & build output
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

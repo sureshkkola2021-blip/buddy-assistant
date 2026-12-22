@@ -1,0 +1,32 @@
+{
+  "name": "Buddy — AI Study & English Tutor",
+  "short_name": "Buddy",
+  "description": "A friendly tablet AI study assistant to explain lessons clearly and practice speaking English fluently.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f3f6ff",
+  "theme_color": "#4f46e5",
+  "categories": ["education", "kids"],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
