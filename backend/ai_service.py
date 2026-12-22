@@ -23,7 +23,7 @@ def get_ai_status() -> Dict[str, Any]:
     else:
         provider = "gemini"
         key = os.environ.get("GEMINI_API_KEY", "").strip()
-        model = os.environ.get("GEMINI_MODEL", "gemini-flash-latest").strip()
+        model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
     return {
         "provider": provider,
         "model": model,
@@ -48,7 +48,7 @@ def save_ai_env(provider: str, api_key: str, model: str, base_url: str = "") -> 
     if p == "gemini":
         if api_key.strip():
             existing["GEMINI_API_KEY"] = api_key.strip()
-        existing["GEMINI_MODEL"] = (model or "gemini-flash-latest").strip()
+        existing["GEMINI_MODEL"] = (model or "gemini-2.5-flash").strip()
     else:
         if api_key.strip():
             existing["OPENAI_API_KEY"] = api_key.strip()
@@ -101,6 +101,21 @@ def extract_json(raw: str) -> Any:
     return None
 
 
+GEMINI_FALLBACK_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-flash-latest",
+]
+
+
+def _is_retryable_gemini_error(status_code: int, message: str) -> bool:
+    if status_code in (404, 429, 500, 502, 503, 504):
+        return True
+    low = (message or "").lower()
+    return any(tok in low for tok in ("high demand", "overloaded", "unavailable", "rate limit", "quota", "not found"))
+
+
 async def call_llm(
     system: str,
     user_text: str,
@@ -145,18 +160,34 @@ async def call_llm(
                 "contents": contents,
                 "generationConfig": gen_cfg,
             }
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            resp = await client.post(url, params={"key": api_key}, json=payload)
-            if resp.status_code >= 400:
+
+            candidates: List[str] = []
+            for m in [model, *GEMINI_FALLBACK_MODELS]:
+                if m and m not in candidates:
+                    candidates.append(m)
+
+            last_error = "Gemini request failed"
+            for candidate_model in candidates:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate_model}:generateContent"
+                resp = await client.post(url, params={"key": api_key}, json=payload)
+                if resp.status_code < 400:
+                    data = resp.json()
+                    parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                    text = "".join(p.get("text", "") for p in parts).strip()
+                    if text:
+                        return text
+                    last_error = f"Empty response from {candidate_model}"
+                    continue
+
                 detail = resp.text[:300]
                 try:
                     detail = resp.json().get("error", {}).get("message", detail)
                 except Exception:
                     pass
-                raise RuntimeError(detail)
-            data = resp.json()
-            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-            return "".join(p.get("text", "") for p in parts).strip()
+                last_error = detail
+                if not _is_retryable_gemini_error(resp.status_code, detail):
+                    raise RuntimeError(detail)
+            raise RuntimeError(last_error)
 
         # OpenAI-compatible provider
         api_key = os.environ.get("OPENAI_API_KEY", "").strip()

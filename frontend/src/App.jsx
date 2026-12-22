@@ -18,7 +18,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState("speak");
   const [settings, setSettings] = useState(null);
-  const [aiStatus, setAiStatus] = useState({ configured: false, provider: "gemini", model: "gemini-flash-latest" });
+  const [aiStatus, setAiStatus] = useState({ configured: false, provider: "gemini", model: "gemini-2.5-flash" });
   const [progress, setProgress] = useState(null);
   const [curriculum, setCurriculum] = useState(null);
   const [roleplayId, setRoleplayId] = useState("daily-chat");

@@ -16,7 +16,7 @@ export default function ParentModal({
   const [form, setForm] = useState({ ...settings, newPin: "" });
   const [provider, setProvider] = useState(aiStatus.provider || "gemini");
   const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState(aiStatus.model || "gemini-flash-latest");
+  const [model, setModel] = useState(aiStatus.model || "gemini-2.5-flash");
   const [baseUrl, setBaseUrl] = useState(aiStatus.baseUrl || "https://api.openai.com/v1");
   const [testMsg, setTestMsg] = useState("");
   const [saving, setSaving] = useState(false);
@@ -145,7 +145,7 @@ export default function ParentModal({
                   onChange={(e) => {
                     const p = e.target.value;
                     setProvider(p);
-                    setModel(p === "gemini" ? "gemini-flash-latest" : "gpt-4o-mini");
+                    setModel(p === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini");
                   }}
                 >
                   <option value="gemini">Google Gemini (Recommended — supports textbook photos!)</option>
@@ -171,9 +171,10 @@ export default function ParentModal({
                 <span>Model Name</span>
                 <input list="buddyModels" value={model} onChange={(e) => setModel(e.target.value)} />
                 <datalist id="buddyModels">
-                  <option value="gemini-flash-latest" />
                   <option value="gemini-2.5-flash" />
-                  <option value="gemini-3.8-flash" />
+                  <option value="gemini-2.5-flash-lite" />
+                  <option value="gemini-2.0-flash" />
+                  <option value="gemini-flash-latest" />
                   <option value="gpt-4o-mini" />
                   <option value="llama-3.3-70b-versatile" />
                 </datalist>
