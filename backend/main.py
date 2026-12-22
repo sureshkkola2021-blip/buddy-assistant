@@ -53,7 +53,7 @@ class AISettingsUpdate(BaseModel):
     pin: str
     provider: str = "gemini"
     apiKey: str = ""
-    model: str = "gemini-2.5-flash"
+    model: str = "gemini-3.5-flash-lite"
     baseUrl: str = "https://api.openai.com/v1"
 
 

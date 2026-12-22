@@ -23,7 +23,7 @@ def get_ai_status() -> Dict[str, Any]:
     else:
         provider = "gemini"
         key = os.environ.get("GEMINI_API_KEY", "").strip()
-        model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     return {
         "provider": provider,
         "model": model,
@@ -48,7 +48,7 @@ def save_ai_env(provider: str, api_key: str, model: str, base_url: str = "") -> 
     if p == "gemini":
         if api_key.strip():
             existing["GEMINI_API_KEY"] = api_key.strip()
-        existing["GEMINI_MODEL"] = (model or "gemini-2.5-flash").strip()
+        existing["GEMINI_MODEL"] = (model or "gemini-3.5-flash-lite").strip()
     else:
         if api_key.strip():
             existing["OPENAI_API_KEY"] = api_key.strip()
@@ -102,9 +102,9 @@ def extract_json(raw: str) -> Any:
 
 
 GEMINI_FALLBACK_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
     "gemini-flash-latest",
 ]
 
@@ -113,7 +113,19 @@ def _is_retryable_gemini_error(status_code: int, message: str) -> bool:
     if status_code in (404, 429, 500, 502, 503, 504):
         return True
     low = (message or "").lower()
-    return any(tok in low for tok in ("high demand", "overloaded", "unavailable", "rate limit", "quota", "not found"))
+    return any(
+        tok in low
+        for tok in (
+            "high demand",
+            "overloaded",
+            "unavailable",
+            "rate limit",
+            "quota",
+            "not found",
+            "no longer available",
+            "deprecated",
+        )
+    )
 
 
 async def call_llm(
