@@ -57,7 +57,7 @@ export default function PracticeTab({ curriculum, progress, settings, aiConfigur
   async function handleFixChoice(choice) {
     if (fixPicked !== null) return;
     setFixPicked(choice);
-    speakOutLoud(fixItem.fixed, settings.voiceSpeed);
+    speakOutLoud(fixItem.fixed, settings.voiceSpeed, { voice: settings.voiceName });
     if (choice === fixItem.fixed) {
       const data = await api.awardXp(8, "fix-sentence");
       onUpdateProgress(data.progress);
@@ -136,7 +136,7 @@ export default function PracticeTab({ curriculum, progress, settings, aiConfigur
           <h2 className="wotd-word">{currentWord.word}</h2>
           <button
             className="secondary-btn small-btn"
-            onClick={() => speakOutLoud(`${currentWord.word}. ${currentWord.example}`, settings.voiceSpeed)}
+            onClick={() => speakOutLoud(`${currentWord.word}. ${currentWord.example}`, settings.voiceSpeed, { voice: settings.voiceName })}
           >
             🔊 Hear It
           </button>

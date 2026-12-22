@@ -103,7 +103,7 @@ export default function ProgressTab({ progress, settings, onUpdateProgress }) {
                     <button
                       type="button"
                       className="tiny-action-btn"
-                      onClick={() => speakOutLoud(w.word, settings.voiceSpeed)}
+                      onClick={() => speakOutLoud(w.word, settings.voiceSpeed, { voice: settings.voiceName })}
                     >
                       🔊
                     </button>

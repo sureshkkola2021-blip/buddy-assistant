@@ -194,7 +194,8 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
                 onClick={() =>
                   speakOutLoud(
                     `${lesson.title}. ${lesson.simple}. ${lesson.example || ""} ${lesson.check_question || ""}`,
-                    settings.voiceSpeed
+                    settings.voiceSpeed,
+                    { voice: settings.voiceName }
                   )
                 }
               >

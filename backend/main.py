@@ -10,9 +10,11 @@ if _BACKEND_DIR not in sys.path:
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+import edge_tts
+import re
 
 import ai_service
 import db
@@ -43,6 +45,7 @@ class SettingsUpdate(BaseModel):
     assistantName: Optional[str] = None
     helperLang: Optional[str] = None
     voiceSpeed: Optional[float] = None
+    voiceName: Optional[str] = None
     autoSpeak: Optional[bool] = None
     theme: Optional[str] = None
     activeRoleplayId: Optional[str] = None
@@ -91,6 +94,21 @@ class WordSaveRequest(BaseModel):
 class XpEventRequest(BaseModel):
     points: int
     reason: str = ""
+
+
+class TtsRequest(BaseModel):
+    text: str
+    voice: Optional[str] = None
+    speed: float = 0.95
+
+
+ALLOWED_VOICES = {
+    "en-US-AriaNeural",
+    "en-IN-NeerjaNeural",
+    "en-IN-PrabhatNeural",
+    "en-US-AndrewMultilingualNeural",
+    "en-GB-SoniaNeural",
+}
 
 
 # ---------- Helper ----------
@@ -367,6 +385,36 @@ def save_word(req: WordSaveRequest):
 @app.delete("/api/words/{word}")
 def remove_word(word: str):
     return {"progress": db.delete_word(word)}
+
+
+@app.post("/api/tts")
+async def synthesize_speech(req: TtsRequest):
+    clean = re.sub(r"[*_`#>]+", "", req.text or "").strip()
+    clean = re.sub(r"\s+", " ", clean)
+    if not clean:
+        raise HTTPException(status_code=400, detail="Text is empty")
+    clean = clean[:1200]
+    voice = req.voice or db.get_settings().get("voiceName", "en-US-AriaNeural")
+    if voice not in ALLOWED_VOICES:
+        voice = "en-US-AriaNeural"
+    pct = int(round((float(req.speed or 0.95) - 1.0) * 100))
+    pct = max(-35, min(25, pct))
+    rate_str = f"{pct:+d}%"
+    try:
+        comm = edge_tts.Communicate(clean, voice=voice, rate=rate_str)
+        audio = bytearray()
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                audio.extend(chunk["data"])
+        if not audio:
+            raise RuntimeError("No audio bytes generated")
+        return Response(
+            content=bytes(audio),
+            media_type="audio/mpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Neural voice unavailable: {e}")
 
 
 @app.post("/api/parent/reset-progress")

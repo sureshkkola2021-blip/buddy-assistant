@@ -17,31 +17,110 @@ export default function SpeakTab({
 }) {
   const [input, setInput] = useState("");
   const [mascotState, setMascotState] = useState("idle");
-  const [statusText, setStatusText] = useState("Tap the microphone and speak in English!");
+  const [statusText, setStatusText] = useState("Tap the microphone or start a Hands-Free Call!");
   const [listening, setListening] = useState(false);
+  const [callActive, setCallActive] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [sending, setSending] = useState(false);
   const [audioPlaying, setAudioPlaying] = useState(false);
   const recRef = useRef(null);
   const endRef = useRef(null);
+  const callActiveRef = useRef(false);
+  const settingsRef = useRef(settings);
 
+  settingsRef.current = settings;
   const activeRp = roleplays.find((r) => r.id === roleplayId) || roleplays[0];
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, sending]);
 
-  function readReply(text) {
-    speakOutLoud(text, settings.voiceSpeed, {
+  // Clean up mic & audio if user switches away from Speak tab
+  useEffect(() => {
+    return () => {
+      callActiveRef.current = false;
+      stopOutLoud();
+      try { recRef.current?.abort(); } catch {}
+    };
+  }, []);
+
+  function startListeningOnce() {
+    const Ctor = getRecognitionCtor();
+    if (!Ctor) {
+      toast("Hands-free voice works best in Chrome on Android—or type below!");
+      endCall();
+      return;
+    }
+    try { recRef.current?.abort(); } catch {}
+    stopOutLoud();
+
+    const rec = new Ctor();
+    rec.lang = "en-US";
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    let finalText = "";
+    recRef.current = rec;
+    setListening(true);
+    setTranscript("Listening...");
+    setMascotState("listening");
+    setStatusText(callActiveRef.current ? "Call live — speak naturally!" : "I'm listening carefully...");
+
+    rec.onresult = (e) => {
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finalText += t + " ";
+        else interim += t;
+      }
+      setTranscript(`"${(finalText + interim).trim()}"`);
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed") {
+        toast("Please allow microphone permission in Chrome on your tablet!");
+        endCall();
+      }
+    };
+    rec.onend = () => {
+      setListening(false);
+      setTranscript("");
+      const spoken = finalText.trim();
+      if (spoken) {
+        handleSend(spoken);
+      } else if (callActiveRef.current) {
+        // Silence timeout during call: gently re-open mic after brief pause
+        setTimeout(() => {
+          if (callActiveRef.current) startListeningOnce();
+        }, 450);
+      } else {
+        setMascotState("idle");
+        setStatusText("Tap the microphone or start a Hands-Free Call!");
+      }
+    };
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+      setMascotState("idle");
+    }
+  }
+
+  function readReply(text, afterSpeak) {
+    const s = settingsRef.current;
+    speakOutLoud(text, s.voiceSpeed, {
+      voice: s.voiceName || "en-US-AriaNeural",
       onStart: () => {
         setAudioPlaying(true);
         setMascotState("speaking");
-        setStatusText(`${settings.assistantName || "Buddy"} is speaking...`);
+        setStatusText(`${s.assistantName || "Buddy"} is speaking...`);
       },
       onEnd: () => {
         setAudioPlaying(false);
-        setMascotState("idle");
-        setStatusText("Tap the microphone and speak in English!");
+        if (typeof afterSpeak === "function") {
+          afterSpeak();
+        } else {
+          setMascotState("idle");
+          setStatusText("Tap the microphone or start a Hands-Free Call!");
+        }
       },
     });
   }
@@ -50,7 +129,35 @@ export default function SpeakTab({
     stopOutLoud();
     setAudioPlaying(false);
     setMascotState("idle");
-    setStatusText("Tap the microphone and speak in English!");
+    setStatusText("Tap the microphone or start a Hands-Free Call!");
+  }
+
+  function startCall() {
+    const Ctor = getRecognitionCtor();
+    if (!Ctor) {
+      toast("Hands-Free Call works best in Chrome on Android!");
+      return;
+    }
+    callActiveRef.current = true;
+    setCallActive(true);
+    toast("📞 Live Call started! Talk naturally with Buddy.");
+    const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
+    const intro = lastAssistant
+      ? `Hey! Let's chat! ${lastAssistant.text}`
+      : `Hey! I'm ready to talk with you. How is your day going?`;
+    readReply(intro, () => {
+      if (callActiveRef.current) startListeningOnce();
+    });
+  }
+
+  function endCall() {
+    callActiveRef.current = false;
+    setCallActive(false);
+    try { recRef.current?.abort(); } catch {}
+    setListening(false);
+    setTranscript("");
+    handleStopAudio();
+    toast("Call ended. Great practice!");
   }
 
   async function handleSend(text) {
@@ -66,71 +173,40 @@ export default function SpeakTab({
       onUpdateChat(data.messages);
       onUpdateProgress(data.progress);
       toast("+10 ⭐ Speaking practice!");
-      if (settings.autoSpeak) {
-        readReply(data.reply);
+      if (settingsRef.current.autoSpeak || callActiveRef.current) {
+        readReply(data.reply, () => {
+          if (callActiveRef.current) {
+            setTimeout(() => {
+              if (callActiveRef.current) startListeningOnce();
+            }, 250);
+          } else {
+            setMascotState("idle");
+            setStatusText("Tap the microphone or start a Hands-Free Call!");
+          }
+        });
       } else {
         setMascotState("idle");
-        setStatusText("Tap the microphone and speak in English!");
+        setStatusText("Tap the microphone or start a Hands-Free Call!");
       }
     } catch (err) {
       toast(`Error: ${err.message}`);
       setMascotState("idle");
-      setStatusText("Tap the microphone and speak in English!");
+      setStatusText("Tap the microphone or start a Hands-Free Call!");
     } finally {
       setSending(false);
     }
   }
 
-  function toggleMic() {
-    const Ctor = getRecognitionCtor();
-    if (!Ctor) {
-      toast("Voice input works best in Chrome on Android—or type below!");
+  function toggleSingleMic() {
+    if (callActiveRef.current) {
+      endCall();
       return;
     }
     if (listening && recRef.current) {
       recRef.current.stop();
       return;
     }
-    handleStopAudio();
-    const rec = new Ctor();
-    rec.lang = "en-US";
-    rec.interimResults = true;
-    rec.maxAlternatives = 1;
-    let finalText = "";
-    recRef.current = rec;
-    setListening(true);
-    setTranscript("Listening...");
-    setMascotState("listening");
-    setStatusText("I'm listening carefully...");
-
-    rec.onresult = (e) => {
-      let interim = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) finalText += t + " ";
-        else interim += t;
-      }
-      setTranscript(`"${(finalText + interim).trim()}"`);
-    };
-    rec.onerror = (e) => {
-      if (e.error === "not-allowed") {
-        toast("Please allow microphone permission in Chrome on your tablet!");
-      }
-    };
-    rec.onend = () => {
-      setListening(false);
-      setTranscript("");
-      setMascotState("idle");
-      setStatusText("Tap the microphone and speak in English!");
-      const spoken = finalText.trim();
-      if (spoken) handleSend(spoken);
-    };
-    try {
-      rec.start();
-    } catch {
-      setListening(false);
-      setMascotState("idle");
-    }
+    startListeningOnce();
   }
 
   return (
@@ -139,12 +215,31 @@ export default function SpeakTab({
         <Mascot state={mascotState} />
         <p className="stage-status">{statusText}</p>
 
+        {callActive && (
+          <div className="call-live-pill">
+            <span className="live-dot" /> Live Two-Way Call Active
+          </div>
+        )}
+
         <div className="mic-controls">
-          <button type="button" className={`mic-btn ${listening ? "listening" : ""}`} onClick={toggleMic}>
-            <span>🎙️</span>
-            <span>{listening ? "Listening... Tap to Stop" : "Tap to Speak"}</span>
-          </button>
-          {audioPlaying && (
+          {!callActive ? (
+            <>
+              <button type="button" className="call-btn" onClick={startCall}>
+                <span>📞</span>
+                <span>Start Hands-Free Call</span>
+              </button>
+              <button type="button" className={`mic-btn ${listening ? "listening" : ""}`} onClick={toggleSingleMic}>
+                <span>🎙️</span>
+                <span>{listening ? "Listening... Tap to Stop" : "Tap to Speak Once"}</span>
+              </button>
+            </>
+          ) : (
+            <button type="button" className="call-btn end-call" onClick={endCall}>
+              <span>📴</span>
+              <span>End Call</span>
+            </button>
+          )}
+          {audioPlaying && !callActive && (
             <button type="button" className="secondary-btn small-btn" onClick={handleStopAudio}>
               ⏹ Stop Voice
             </button>
@@ -158,7 +253,7 @@ export default function SpeakTab({
               checked={settings.autoSpeak}
               onChange={(e) => onUpdateSetting({ autoSpeak: e.target.checked })}
             />
-            <span>🔊 Speak replies aloud</span>
+            <span>🔊 Auto-speak</span>
           </label>
           <label className="speed-chip">
             <span>Speed:</span>

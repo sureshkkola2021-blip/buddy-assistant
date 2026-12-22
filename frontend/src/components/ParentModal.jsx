@@ -111,6 +111,17 @@ export default function ParentModal({
               </select>
             </label>
             <label className="field">
+              <span>Buddy's Voice (Free Neural)</span>
+              <select value={form.voiceName || "en-US-AriaNeural"} onChange={(e) => setForm({ ...form, voiceName: e.target.value })}>
+                <option value="en-US-AriaNeural">Aria — Warm US Tutor</option>
+                <option value="en-IN-NeerjaNeural">Neerja — Clear Indian English</option>
+                <option value="en-IN-PrabhatNeural">Prabhat — Friendly Indian Male</option>
+                <option value="en-US-AndrewMultilingualNeural">Andrew — Warm US Male</option>
+                <option value="en-GB-SoniaNeural">Sonia — Clear British English</option>
+                <option value="browser">Tablet Default Voice (Offline)</option>
+              </select>
+            </label>
+            <label className="field">
               <span>Default Voice Speed</span>
               <select value={String(form.voiceSpeed)} onChange={(e) => setForm({ ...form, voiceSpeed: parseFloat(e.target.value) })}>
                 <option value="0.78">Slow &amp; Gentle (0.78x)</option>
