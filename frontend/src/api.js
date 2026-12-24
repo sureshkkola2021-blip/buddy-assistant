@@ -22,6 +22,7 @@ export const api = {
   resetChat: (roleplayId) => req(`/api/chat/${encodeURIComponent(roleplayId)}/reset`, { method: "POST" }),
   speak: (roleplayId, message) => req("/api/speak", { method: "POST", body: JSON.stringify({ roleplayId, message }) }),
   explain: (payload) => req("/api/explain", { method: "POST", body: JSON.stringify(payload) }),
+  explainFollowup: (payload) => req("/api/explain/followup", { method: "POST", body: JSON.stringify(payload) }),
   generateQuiz: (category) => req("/api/quiz/generate", { method: "POST", body: JSON.stringify({ category }) }),
   completeQuiz: (score, total) => req("/api/quiz/complete", { method: "POST", body: JSON.stringify({ score, total }) }),
   awardXp: (points, reason = "") => req("/api/xp", { method: "POST", body: JSON.stringify({ points, reason }) }),

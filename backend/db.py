@@ -78,6 +78,7 @@ def init_db() -> None:
         "helperLang": "None",
         "voiceSpeed": "0.95",
         "voiceName": "en-US-AriaNeural",
+        "studentInterests": "",
         "autoSpeak": "true",
         "theme": "light",
         "activeRoleplayId": "daily-chat",
@@ -107,6 +108,7 @@ def get_settings() -> Dict[str, Any]:
         "helperLang": raw.get("helperLang", "None"),
         "voiceSpeed": float(raw.get("voiceSpeed", "0.95") or 0.95),
         "voiceName": raw.get("voiceName", "en-US-AriaNeural"),
+        "studentInterests": raw.get("studentInterests", ""),
         "autoSpeak": raw.get("autoSpeak", "true") == "true",
         "theme": raw.get("theme", "light"),
         "activeRoleplayId": raw.get("activeRoleplayId", "daily-chat"),
@@ -117,7 +119,8 @@ def update_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
     conn = get_conn()
     allowed = {
         "childName", "childAge", "grade", "assistantName",
-        "helperLang", "voiceSpeed", "voiceName", "autoSpeak", "theme", "activeRoleplayId"
+        "helperLang", "voiceSpeed", "voiceName", "studentInterests",
+        "autoSpeak", "theme", "activeRoleplayId"
     }
     for k, v in updates.items():
         if k in allowed and v is not None:

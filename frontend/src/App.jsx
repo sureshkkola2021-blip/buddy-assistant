@@ -225,6 +225,7 @@ export default function App() {
             onUpdateChat={setMessages}
             onUpdateProgress={setProgress}
             onUpdateSetting={handleUpdateSetting}
+            onSettingsSync={setSettings}
             toast={toast}
           />
         )}

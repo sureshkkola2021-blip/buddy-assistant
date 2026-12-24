@@ -13,8 +13,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from collections import OrderedDict
 import edge_tts
 import re
+
+_TTS_CACHE: "OrderedDict[tuple, bytes]" = OrderedDict()
+_TTS_CACHE_MAX = 64
 
 import ai_service
 import db
@@ -46,6 +50,7 @@ class SettingsUpdate(BaseModel):
     helperLang: Optional[str] = None
     voiceSpeed: Optional[float] = None
     voiceName: Optional[str] = None
+    studentInterests: Optional[str] = None
     autoSpeak: Optional[bool] = None
     theme: Optional[str] = None
     activeRoleplayId: Optional[str] = None
@@ -69,6 +74,15 @@ class ExplainRequest(BaseModel):
     subject: str = "Science"
     style: str = "super-simple"
     topic: str = ""
+    imageBase64: Optional[str] = None
+    imageMime: str = "image/jpeg"
+
+
+class ExplainFollowupRequest(BaseModel):
+    subject: str = "Science"
+    lessonTitle: str = ""
+    lessonContext: str = ""
+    question: str
     imageBase64: Optional[str] = None
     imageMime: str = "image/jpeg"
 
@@ -208,6 +222,12 @@ async def speak_turn(req: SpeakRequest):
         raise HTTPException(status_code=400, detail="Message cannot be empty")
     rp = get_roleplay(req.roleplayId)
     settings = db.get_settings()
+
+    # Automatically learn & remember the student's name if he introduces himself!
+    detected_name = ai_service.extract_student_name(clean)
+    if detected_name and detected_name.lower() != (settings.get("childName") or "").strip().lower():
+        settings = db.update_settings({"childName": detected_name})
+
     history = db.get_chat_messages(req.roleplayId)
     db.add_chat_message(req.roleplayId, "user", clean)
 
@@ -218,7 +238,8 @@ async def speak_turn(req: SpeakRequest):
 You are practicing spoken English with him in the scenario: "{rp['title']}" ({rp['promptHint']}).
 Your goals:
 1. Reply warmly and naturally in 2-3 short spoken-friendly sentences, ending with ONE engaging follow-up question so he keeps talking.
-2. Gently check his last message for English grammar, word choice, or naturalness. Always be kind and encouraging.
+2. Directly answer the student's LATEST message specifically! Do NOT repeat your previous answer unless he asks you to repeat it.
+3. Gently check his last message for English grammar, word choice, or naturalness. Always be kind and encouraging.
 Respond ONLY with valid JSON:
 {{
   "reply": "Your friendly spoken reply + 1 follow-up question",
@@ -227,7 +248,7 @@ Respond ONLY with valid JSON:
   "useful_phrase": "One useful English phrase or word he can try next (optional)"
 }}"""
         try:
-            raw = await ai_service.call_llm(system, clean, history=history, expect_json=True)
+            raw = await ai_service.call_llm(system, clean, history=history, expect_json=True, max_tokens=360)
             parsed = ai_service.extract_json(raw)
             result = parsed if isinstance(parsed, dict) and parsed.get("reply") else {
                 "reply": raw, "better_way": "", "tip": "", "useful_phrase": ""
@@ -242,7 +263,7 @@ Respond ONLY with valid JSON:
             }
     else:
         mode = "demo"
-        result = ai_service.offline_speak_reply(clean, rp)
+        result = ai_service.offline_speak_reply(clean, rp, settings)
 
     coach = {
         "better_way": result.get("better_way", ""),
@@ -255,6 +276,7 @@ Respond ONLY with valid JSON:
         "mode": mode,
         "reply": result["reply"],
         "coach": coach,
+        "settings": settings,
         "messages": db.get_chat_messages(req.roleplayId),
         "progress": progress,
     }
@@ -268,12 +290,14 @@ async def explain_lesson(req: ExplainRequest):
 
     settings = db.get_settings()
     style_desc = {
-        "super-simple": "Use very easy everyday words as if explaining to a curious 12-year-old friend.",
-        "simpler": "Explain this EVEN MORE simply than before, using very short sentences, basic everyday words, and zero tricky jargon.",
-        "step-by-step": "Break the idea into clear numbered steps (Step 1, Step 2, Step 3...).",
-        "story": "Explain the whole concept using a fun short story or relatable analogy (sports, pizza, games, or superheroes).",
-        "exam-notes": "Give crisp bullet-point revision notes that are super easy to memorize before a school test.",
-    }.get(req.style, "Use clear, simple language.")
+        "super-simple": "Talk warmly like a best friend chatting in person! Use easy everyday words, short lively paragraphs, and invite him to think along (e.g., 'Guess what happens next?').",
+        "simpler": "Explain this EVEN MORE simply than before, like two friends talking over snacks—very short sentences, everyday words, zero tricky jargon.",
+        "step-by-step": "Walk through it step-by-step like a friendly coach sitting beside him (Step 1, Step 2, Step 3...), cheering him on as you go.",
+        "story": "Explain the whole concept as a fun short story or analogy (sports, cricket, pizza, games, or superheroes) told excitedly by a friend.",
+        "dialogue": "Write the 'simple' field as a warm, super-friendly, lively back-and-forth chat between **Buddy:** and the **Student:** (use his real name if known!). Add gentle humor, curiosity, high-fives, and natural everyday talk so it truly feels like two close friends figuring it out together!",
+        "grill": "Act as a super-friendly, encouraging quiz partner! Write a super short 2-line fun intro, then start a playful back-and-forth grill session in 'simple' showing 1 warm hint-packed challenge question, and put the first real quiz question in 'check_question'. Sound upbeat and supportive—never scary or strict!",
+        "exam-notes": "Give crisp, memorable bullet-point revision notes with a friendly pep talk at the end.",
+    }.get(req.style, "Talk warmly and interactively like a close friend explaining clearly.")
 
     status = ai_service.get_ai_status()
     if status["configured"]:
@@ -284,7 +308,8 @@ async def explain_lesson(req: ExplainRequest):
             else 'Leave "helper_note" as an empty string "".'
         )
         system = f"""{ai_service.build_safety_profile(settings)}
-You are explaining a {req.subject} school lesson clearly.
+You are explaining a {req.subject} school lesson clearly for a {settings.get('childAge', 12)}-year-old ({settings.get('grade', 'Grade 7')}).
+If a textbook photo is attached: read every heading, bold term, diagram label, and exact question carefully before answering, and explain exactly what the page teaches!
 Style rule: {style_desc}
 {helper_rule}
 Respond ONLY with valid JSON:
@@ -294,11 +319,13 @@ Respond ONLY with valid JSON:
   "example": "One memorable real-life example or analogy",
   "keywords": ["Term — short easy meaning", "Term — short easy meaning"],
   "helper_note": "",
-  "check_question": "One fun question to check if he understood"
+  "check_question": "One fun question to check if he understood",
+  "video_queries": ["2-3 specific YouTube search queries for kid-friendly visual video lessons on this exact topic and grade"],
+  "web_queries": ["2 short web search queries to read more simple explanations for this exact lesson"]
 }}"""
         prompt = (
-            f"Please read this textbook/homework photo carefully and explain it clearly. "
-            f"{('Extra note: ' + topic) if topic else ''}"
+            f"Carefully read this textbook/homework photo (all text, diagrams, headings, and questions) and explain it clearly and accurately. "
+            f"{('Student specifically asks: ' + topic) if topic else ''}"
             if req.imageBase64
             else f"Please explain this {req.subject} topic/lesson clearly:\n\n{topic}"
         )
@@ -309,6 +336,7 @@ Respond ONLY with valid JSON:
                 image_base64=req.imageBase64,
                 image_mime=req.imageMime,
                 expect_json=True,
+                max_tokens=850,
             )
             parsed = ai_service.extract_json(raw)
             lesson = parsed if isinstance(parsed, dict) and parsed.get("simple") else {
@@ -318,6 +346,8 @@ Respond ONLY with valid JSON:
                 "keywords": [],
                 "helper_note": "",
                 "check_question": "",
+                "video_queries": [],
+                "web_queries": [],
             }
         except Exception as e:
             lesson = {
@@ -327,13 +357,87 @@ Respond ONLY with valid JSON:
                 "keywords": [],
                 "helper_note": "",
                 "check_question": "",
+                "video_queries": [],
+                "web_queries": [],
             }
     else:
-        lesson = ai_service.offline_explain_lesson(topic or "photo")
+        lesson = dict(ai_service.offline_explain_lesson(topic or "photo"))
+
+    # Guarantee helpful YouTube & web learning links even if AI omits them
+    grade_str = settings.get("grade", "Grade 7")
+    base_title = (lesson.get("title") or topic or req.subject).replace("Demo Preview:", "").strip()
+    raw_videos = lesson.get("video_queries") if isinstance(lesson.get("video_queries"), list) else []
+    if not raw_videos:
+        raw_videos = [
+            f"{base_title} explained simply for kids {grade_str}",
+            f"{base_title} animation {req.subject}",
+        ]
+    raw_webs = lesson.get("web_queries") if isinstance(lesson.get("web_queries"), list) else []
+    if not raw_webs:
+        raw_webs = [f"{base_title} simple explanation {grade_str}"]
+
+    from urllib.parse import quote_plus
+    lesson["video_links"] = [
+        {"label": q, "url": f"https://www.youtube.com/results?search_query={quote_plus(q)}"}
+        for q in raw_videos[:3]
+        if isinstance(q, str) and q.strip()
+    ]
+    lesson["web_links"] = [
+        {"label": f"Search Web: {q}", "url": f"https://www.google.com/search?q={quote_plus(q + ' for kids')}&safe=active"}
+        for q in raw_webs[:2]
+        if isinstance(q, str) and q.strip()
+    ]
+    lesson["web_links"].append({
+        "label": f"Khan Academy: {base_title[:36]}",
+        "url": f"https://www.khanacademy.org/search?page_search_query={quote_plus(base_title)}",
+    })
 
     db.log_lesson(req.subject, lesson.get("title") or topic or "Textbook Photo", req.style)
     progress = db.add_xp(15, lessons=1)
     return {"lesson": lesson, "progress": progress}
+
+
+@app.post("/api/explain/followup")
+async def explain_followup(req: ExplainFollowupRequest):
+    question = req.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Please enter a follow-up question.")
+    settings = db.get_settings()
+    status = ai_service.get_ai_status()
+    if status["configured"]:
+        system = (
+            f"{ai_service.build_safety_profile(settings)} "
+            f"You are having a lively, interactive two-person study discussion with him about a {req.subject} lesson/textbook page. "
+            f"Do NOT give a dry textbook lecture or robotic answer! Speak warmly like two close friends hanging out and studying together (use his real name naturally if known, cheer him on with phrases like 'Ooh, great catch!' or 'You're so close!'). "
+            f"If he is answering a quiz/grill question, celebrate if he's right (or give a gentle, playful hint if he needs another try) and ask the NEXT fun question! "
+            f"Otherwise, directly answer his LATEST question in 2-4 warm, conversational sentences (or neat steps if solving a problem), and end with ONE playful curiosity or check-in question. "
+            f"Never repeat the whole previous lesson summary."
+        )
+        prompt = (
+            f"Lesson title: {req.lessonTitle}\n"
+            f"Previous explanation summary: {req.lessonContext[:600]}\n\n"
+            f"Student's NEW question: {question}"
+        )
+        try:
+            answer = await ai_service.call_llm(
+                system,
+                prompt,
+                image_base64=req.imageBase64,
+                image_mime=req.imageMime,
+                expect_json=False,
+                max_tokens=450,
+            )
+        except Exception as e:
+            answer = f"Sorry, I had trouble reaching the AI right now ({e}). Please try asking again!"
+    else:
+        name = (settings.get("childName") or "").strip()
+        hi = f" {name}" if name else ""
+        answer = (
+            f"Great question{hi}! Right now the server is in **Demo Mode** because `GEMINI_API_KEY` isn't set permanently on Render. "
+            f"Add `GEMINI_API_KEY` inside **Render Dashboard → Environment** and I'll answer every single question about your textbook page instantly!"
+        )
+    progress = db.add_xp(5)
+    return {"answer": answer, "progress": progress}
 
 
 @app.post("/api/quiz/generate")
@@ -400,6 +504,14 @@ async def synthesize_speech(req: TtsRequest):
     pct = int(round((float(req.speed or 0.95) - 1.0) * 100))
     pct = max(-35, min(25, pct))
     rate_str = f"{pct:+d}%"
+    cache_key = (clean, voice, rate_str)
+    if cache_key in _TTS_CACHE:
+        _TTS_CACHE.move_to_end(cache_key)
+        return Response(
+            content=_TTS_CACHE[cache_key],
+            media_type="audio/mpeg",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
     try:
         comm = edge_tts.Communicate(clean, voice=voice, rate=rate_str)
         audio = bytearray()
@@ -408,10 +520,14 @@ async def synthesize_speech(req: TtsRequest):
                 audio.extend(chunk["data"])
         if not audio:
             raise RuntimeError("No audio bytes generated")
+        data = bytes(audio)
+        _TTS_CACHE[cache_key] = data
+        if len(_TTS_CACHE) > _TTS_CACHE_MAX:
+            _TTS_CACHE.popitem(last=False)
         return Response(
-            content=bytes(audio),
+            content=data,
             media_type="audio/mpeg",
-            headers={"Cache-Control": "no-store"},
+            headers={"Cache-Control": "public, max-age=3600"},
         )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Neural voice unavailable: {e}")

@@ -13,9 +13,20 @@ from curriculum import OFFLINE_LESSONS
 ENV_PATH = os.path.join(os.path.dirname(__file__), ".env")
 load_dotenv(ENV_PATH)
 
+_HTTP_CLIENT: Optional[httpx.AsyncClient] = None
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
+        _HTTP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=5.0, read=12.0, write=10.0, pool=5.0),
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        )
+    return _HTTP_CLIENT
+
 
 def get_ai_status() -> Dict[str, Any]:
-    load_dotenv(ENV_PATH, override=True)
     provider = os.environ.get("AI_PROVIDER", "gemini").strip().lower()
     if provider == "openai":
         key = os.environ.get("OPENAI_API_KEY", "").strip()
@@ -65,10 +76,17 @@ def save_ai_env(provider: str, api_key: str, model: str, base_url: str = "") -> 
 
 
 def build_safety_profile(settings: Dict[str, Any]) -> str:
-    name = f"named {settings['childName']}" if settings.get("childName") else "a curious student"
+    child_name = (settings.get("childName") or "").strip()
+    name_clause = (
+        f"Your student's name is {child_name}. Call him {child_name} naturally in conversations (like a warm friend would—not every single sentence, just naturally so he feels remembered and special!)."
+        if child_name
+        else "If the student tells you his name, remember to call him by it warmly!"
+    )
     age = settings.get("childAge", 12)
     grade = settings.get("grade", "Grade 7")
     bot = settings.get("assistantName", "Buddy") or "Buddy"
+    interests = (settings.get("studentInterests") or "").strip()
+    interest_clause = f" Things he likes: {interests} (feel free to use these for fun examples!)." if interests else ""
     helper = settings.get("helperLang", "None")
     lang_note = (
         f"If helpful for a tricky concept, include a short, friendly hint in {helper}."
@@ -76,9 +94,10 @@ def build_safety_profile(settings: Dict[str, Any]) -> str:
         else "Use clear, simple English only."
     )
     return (
-        f"You are {bot}, a warm, encouraging, child-safe AI personal tutor for {name}, "
-        f"who is {age} years old ({grade}). Always keep topics strictly safe, respectful, "
-        f"positive, and age-appropriate. Never generate adult, scary, or harmful content. {lang_note}"
+        f"You are {bot}, a cheerful, caring, best-friend-style AI study buddy and English tutor for a {age}-year-old kid ({grade}). "
+        f"DO NOT sound robotic or formal like a corporate assistant! Talk warmly, playfully, and encouragingly—like a cool, supportive older friend who makes learning fun and celebrates small wins. "
+        f"{name_clause}{interest_clause} "
+        f"Always keep topics strictly safe, respectful, positive, and age-appropriate. Never generate adult, scary, or harmful content. {lang_note}"
     )
 
 
@@ -136,6 +155,7 @@ async def call_llm(
     image_mime: str = "image/jpeg",
     expect_json: bool = False,
     test_only: bool = False,
+    max_tokens: Optional[int] = None,
 ) -> str:
     status = get_ai_status()
     if not status["configured"]:
@@ -143,99 +163,123 @@ async def call_llm(
 
     provider = status["provider"]
     model = status["model"]
+    out_tokens = 40 if test_only else (max_tokens or 750)
+    client = _get_http_client()
 
-    async with httpx.AsyncClient(timeout=45.0) as client:
-        if provider == "gemini":
-            api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-            contents: List[Dict[str, Any]] = []
-            for h in (history or [])[-8:]:
-                contents.append({
-                    "role": "model" if h["role"] == "assistant" else "user",
-                    "parts": [{"text": h["text"]}],
-                })
-            user_parts: List[Dict[str, Any]] = [{"text": user_text}]
-            if image_base64:
-                user_parts.append({
-                    "inlineData": {"mimeType": image_mime or "image/jpeg", "data": image_base64}
-                })
-            contents.append({"role": "user", "parts": user_parts})
-
-            gen_cfg: Dict[str, Any] = {
-                "temperature": 0.7,
-                "maxOutputTokens": 40 if test_only else 1000,
-            }
-            if expect_json:
-                gen_cfg["responseMimeType"] = "application/json"
-
-            payload = {
-                "systemInstruction": {"parts": [{"text": system}]},
-                "contents": contents,
-                "generationConfig": gen_cfg,
-            }
-
-            candidates: List[str] = []
-            for m in [model, *GEMINI_FALLBACK_MODELS]:
-                if m and m not in candidates:
-                    candidates.append(m)
-
-            last_error = "Gemini request failed"
-            for candidate_model in candidates:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate_model}:generateContent"
-                resp = await client.post(url, params={"key": api_key}, json=payload)
-                if resp.status_code < 400:
-                    data = resp.json()
-                    parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                    text = "".join(p.get("text", "") for p in parts).strip()
-                    if text:
-                        return text
-                    last_error = f"Empty response from {candidate_model}"
-                    continue
-
-                detail = resp.text[:300]
-                try:
-                    detail = resp.json().get("error", {}).get("message", detail)
-                except Exception:
-                    pass
-                last_error = detail
-                if not _is_retryable_gemini_error(resp.status_code, detail):
-                    raise RuntimeError(detail)
-            raise RuntimeError(last_error)
-
-        # OpenAI-compatible provider
-        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        base_url = status["baseUrl"].rstrip("/")
-        messages: List[Dict[str, Any]] = [{"role": "system", "content": system}]
+    if provider == "gemini":
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        contents: List[Dict[str, Any]] = []
         for h in (history or [])[-8:]:
-            messages.append({"role": h["role"], "content": h["text"]})
-        if image_base64:
-            messages.append({
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": user_text},
-                    {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{image_base64}"}},
-                ],
+            contents.append({
+                "role": "model" if h["role"] == "assistant" else "user",
+                "parts": [{"text": h["text"]}],
             })
-        else:
-            messages.append({"role": "user", "content": user_text})
+        user_parts: List[Dict[str, Any]] = [{"text": user_text}]
+        if image_base64:
+            user_parts.append({
+                "inlineData": {"mimeType": image_mime or "image/jpeg", "data": image_base64}
+            })
+        contents.append({"role": "user", "parts": user_parts})
 
-        resp = await client.post(
-            f"{base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": model,
-                "messages": messages,
-                "temperature": 0.7,
-                "max_tokens": 40 if test_only else 1000,
-            },
-        )
-        if resp.status_code >= 400:
-            raise RuntimeError(resp.text[:300])
-        data = resp.json()
-        return (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+        gen_cfg: Dict[str, Any] = {
+            "temperature": 0.7,
+            "maxOutputTokens": out_tokens,
+        }
+        if expect_json:
+            gen_cfg["responseMimeType"] = "application/json"
+
+        payload = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": contents,
+            "generationConfig": gen_cfg,
+        }
+
+        candidates: List[str] = []
+        for m in [model, *GEMINI_FALLBACK_MODELS]:
+            if m and m not in candidates:
+                candidates.append(m)
+
+        last_error = "Gemini request failed"
+        for candidate_model in candidates:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate_model}:generateContent"
+            try:
+                resp = await client.post(url, params={"key": api_key}, json=payload)
+            except httpx.TimeoutException:
+                last_error = f"Timed out waiting for {candidate_model}"
+                continue
+            if resp.status_code < 400:
+                data = resp.json()
+                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                text = "".join(p.get("text", "") for p in parts).strip()
+                if text:
+                    return text
+                last_error = f"Empty response from {candidate_model}"
+                continue
+
+            detail = resp.text[:300]
+            try:
+                detail = resp.json().get("error", {}).get("message", detail)
+            except Exception:
+                pass
+            last_error = detail
+            if not _is_retryable_gemini_error(resp.status_code, detail):
+                raise RuntimeError(detail)
+        raise RuntimeError(last_error)
+
+    # OpenAI-compatible provider
+    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    base_url = status["baseUrl"].rstrip("/")
+    messages: List[Dict[str, Any]] = [{"role": "system", "content": system}]
+    for h in (history or [])[-8:]:
+        messages.append({"role": h["role"], "content": h["text"]})
+    if image_base64:
+        messages.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": user_text},
+                {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{image_base64}"}},
+            ],
+        })
+    else:
+        messages.append({"role": "user", "content": user_text})
+
+    resp = await client.post(
+        f"{base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={
+            "model": model,
+            "messages": messages,
+            "temperature": 0.7,
+            "max_tokens": out_tokens,
+        },
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(resp.text[:300])
+    data = resp.json()
+    return (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
 
 
-def offline_speak_reply(user_text: str, roleplay: Dict[str, Any]) -> Dict[str, str]:
+def extract_student_name(text: str) -> Optional[str]:
+    """Catch simple self-introductions like 'My name is Arjun' or 'Call me Sam'."""
+    patterns = [
+        r"\bmy name is\s+([A-Za-z][A-Za-z\-]{1,19})\b",
+        r"\bcall me\s+([A-Za-z][A-Za-z\-]{1,19})\b",
+        r"\bi am called\s+([A-Za-z][A-Za-z\-]{1,19})\b",
+    ]
+    blocked = {"happy", "sad", "tired", "ready", "fine", "good", "okay", "ok", "hungry", "bored", "twelve", "here", "back", "sorry", "confused", "sure", "student", "boy", "girl", "kid"}
+    for pat in patterns:
+        m = re.search(pat, text or "", re.IGNORECASE)
+        if m:
+            candidate = m.group(1).strip().title()
+            if candidate.lower() not in blocked:
+                return candidate
+    return None
+
+
+def offline_speak_reply(user_text: str, roleplay: Dict[str, Any], settings: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
     low = user_text.lower()
+    name = ((settings or {}).get("childName") or "").strip()
+    hi_name = f" {name}" if name else ""
     better = ""
     tip = ""
     phrase = ""
@@ -255,30 +299,34 @@ def offline_speak_reply(user_text: str, roleplay: Dict[str, Any]) -> Dict[str, s
             tip = note
             break
 
-    if not better and len(user_text.split()) <= 3:
+    if not better and len(user_text.split()) <= 3 and not extract_student_name(user_text):
         clean = user_text.rstrip(".!?").lower()
         better = f'Try a full sentence! Example: "Today, I think that {clean}."'
         tip = "Speaking in full sentences builds real fluency super fast!"
 
-    replies = [
-        "That's really cool! What made you pick that—or what happened next?",
-        "Awesome job expressing yourself in English! Tell me one more detail so we can keep practicing!",
-        "Nice! That sounds super interesting. How did you feel about it, and what would you try next?"
-    ]
-    reply = random.choice(replies)
-    if re.search(r"\b(hi|hello|hey)\b", low):
-        reply = "Hey there! It's great to talk with you today! How is your day going so far?"
-        phrase = 'Try saying: "My day is going pretty well because..."'
+    detected = extract_student_name(user_text)
+    if detected:
+        reply = f"Awesome to meet you, {detected}! I'll remember your name from now on! What's your favorite game, sport, or school subject?"
+        phrase = 'Try saying: "My favorite thing to do is..."'
+    elif re.search(r"\b(hi|hello|hey)\b", low):
+        reply = f"Hey{hi_name}! It's awesome to hang out with you today! What fun thing should we talk about first?"
+        phrase = 'Try saying: "Today I want to talk about..."'
     elif roleplay["id"] == "cafe" and re.search(r"pizza|juice|burger|tea|coffee|ice cream|cake|sandwich|water|milk", low):
-        reply = "Delicious choice! Would you like that small, medium, or large? Anything to drink with it?"
+        reply = f"Yum, great choice{hi_name}! Would you like that small, medium, or large? Anything to drink with it?"
         phrase = 'Polite phrase: "Could I please have a medium one, thank you?"'
     elif roleplay["id"] == "debate":
-        reply = "That's a clever point! Can you give me one more strong reason to convince me?"
+        reply = f"Whoa, clever point{hi_name}! Can you give me one more strong reason to convince me?"
         phrase = 'Strong starter: "Another big reason is that..."'
     elif roleplay["id"] == "story":
-        reply = "Whoa, plot twist! Suddenly the glowing key floated toward a secret wooden door behind the bookshelf. What do we do next?"
+        reply = f"Ooh, plot twist{hi_name}! Suddenly the glowing key floated toward a secret wooden door behind the bookshelf. What happens next?"
         phrase = 'Story word: "Suddenly," — great for making stories exciting!'
     else:
+        replies = [
+            f"Ooh, that sounds awesome{hi_name}! Tell me more—what's the coolest part about it?",
+            f"I love that{hi_name}! How did that happen, or what would you try next?",
+            f"Nice one{hi_name}! You're speaking great English. Wait—remember Demo Mode is on right now, so add GEMINI_API_KEY in Render Environment for full smart answers to every question!",
+        ]
+        reply = random.choice(replies)
         phrase = 'Fluency booster: Start your next reply with "Actually, ..." or "In my opinion, ..."!'
 
     return {"reply": reply, "better_way": better, "tip": tip, "useful_phrase": phrase}
@@ -305,4 +353,6 @@ def offline_explain_lesson(topic: str) -> Dict[str, Any]:
         ],
         "helper_note": "",
         "check_question": "Which subject would you like to master first today?",
+        "video_queries": [f"{topic or 'middle school science'} explained for kids"],
+        "web_queries": [f"{topic or 'middle school study guide'} simple explanation"],
     }

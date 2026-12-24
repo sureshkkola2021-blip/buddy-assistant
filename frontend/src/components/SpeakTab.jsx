@@ -13,6 +13,7 @@ export default function SpeakTab({
   onUpdateChat,
   onUpdateProgress,
   onUpdateSetting,
+  onSettingsSync,
   toast,
 }) {
   const [input, setInput] = useState("");
@@ -27,8 +28,14 @@ export default function SpeakTab({
   const endRef = useRef(null);
   const callActiveRef = useRef(false);
   const settingsRef = useRef(settings);
+  const roleplayIdRef = useRef(roleplayId);
+  const messagesRef = useRef(messages);
+  const sendingRef = useRef(false);
+  const handleSendRef = useRef(null);
 
   settingsRef.current = settings;
+  roleplayIdRef.current = roleplayId;
+  messagesRef.current = messages;
   const activeRp = roleplays.find((r) => r.id === roleplayId) || roleplays[0];
 
   useEffect(() => {
@@ -85,7 +92,7 @@ export default function SpeakTab({
       setTranscript("");
       const spoken = finalText.trim();
       if (spoken) {
-        handleSend(spoken);
+        handleSendRef.current?.(spoken);
       } else if (callActiveRef.current) {
         // Silence timeout during call: gently re-open mic after brief pause
         setTimeout(() => {
@@ -162,23 +169,27 @@ export default function SpeakTab({
 
   async function handleSend(text) {
     const clean = text.trim();
-    if (!clean || sending) return;
+    if (!clean || sendingRef.current) return;
+    const currentRpId = roleplayIdRef.current;
+    const latestMessages = messagesRef.current;
+    sendingRef.current = true;
     setInput("");
     setSending(true);
     setMascotState("thinking");
     setStatusText("Thinking of a great reply...");
-    onUpdateChat([...messages, { role: "user", text: clean }]);
+    onUpdateChat([...latestMessages, { role: "user", text: clean }]);
     try {
-      const data = await api.speak(roleplayId, clean);
+      const data = await api.speak(currentRpId, clean);
       onUpdateChat(data.messages);
       onUpdateProgress(data.progress);
+      if (data.settings && onSettingsSync) onSettingsSync(data.settings);
       toast("+10 ⭐ Speaking practice!");
       if (settingsRef.current.autoSpeak || callActiveRef.current) {
         readReply(data.reply, () => {
           if (callActiveRef.current) {
             setTimeout(() => {
               if (callActiveRef.current) startListeningOnce();
-            }, 250);
+            }, 380);
           } else {
             setMascotState("idle");
             setStatusText("Tap the microphone or start a Hands-Free Call!");
@@ -193,9 +204,11 @@ export default function SpeakTab({
       setMascotState("idle");
       setStatusText("Tap the microphone or start a Hands-Free Call!");
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   }
+  handleSendRef.current = handleSend;
 
   function toggleSingleMic() {
     if (callActiveRef.current) {

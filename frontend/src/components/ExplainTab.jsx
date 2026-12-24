@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { api } from "../api";
-import { speakOutLoud } from "../speech";
+import { getRecognitionCtor, speakOutLoud } from "../speech";
 import { RichText } from "./Mascot";
 
 const SUBJECTS = [
@@ -14,6 +14,7 @@ const SUBJECTS = [
 
 const STYLES = [
   ["super-simple", "Super Simple"],
+  ["dialogue", "Two-Friend Chat"],
   ["step-by-step", "Step-by-Step"],
   ["story", "Story / Analogy"],
   ["exam-notes", "Short Exam Notes"],
@@ -35,6 +36,9 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
   const [loading, setLoading] = useState(false);
   const [lesson, setLesson] = useState(null);
   const [lastTopic, setLastTopic] = useState("");
+  const [followups, setFollowups] = useState([]); // [{ q, a }]
+  const [followupInput, setFollowupInput] = useState("");
+  const [followupLoading, setFollowupLoading] = useState(false);
 
   function handleFile(file) {
     if (!file) return;
@@ -42,7 +46,8 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
     reader.onload = (e) => {
       const img = new Image();
       img.onload = () => {
-        const maxSide = 1280;
+        // Resize cleanly so tablet uploads are fast and crisp for Gemini vision
+        const maxSide = 1024;
         let { width: w, height: h } = img;
         if (w > maxSide || h > maxSide) {
           const ratio = Math.min(maxSide / w, maxSide / h);
@@ -53,8 +58,9 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
         canvas.width = w;
         canvas.height = h;
         canvas.getContext("2d").drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
         setPhoto({ dataUrl, base64: dataUrl.split(",")[1], mimeType: "image/jpeg" });
+        setFollowups([]);
         toast("📸 Textbook page photo ready!");
       };
       img.src = e.target.result;
@@ -62,22 +68,35 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
     reader.readAsDataURL(file);
   }
 
-  async function runExplain(customTopic, styleOverride) {
+  function clearAll() {
+    setTopic("");
+    setPhoto(null);
+    setLesson(null);
+    setLastTopic("");
+    setFollowups([]);
+    setFollowupInput("");
+  }
+
+  async function runExplain(customTopic, styleOverride, { dropPhoto = false } = {}) {
+    const activePhoto = dropPhoto ? null : photo;
+    if (dropPhoto && photo) setPhoto(null);
+
     const t = (customTopic !== undefined ? customTopic : topic).trim();
-    if (!t && !photo) {
+    if (!t && !activePhoto) {
       toast("Type a topic, paste a paragraph, or snap a textbook photo!");
       return;
     }
     if (customTopic !== undefined) setTopic(t);
     setLastTopic(t || "this textbook page photo");
+    setFollowups([]);
     setLoading(true);
     try {
       const data = await api.explain({
         subject,
         style: styleOverride || style,
         topic: t,
-        imageBase64: photo?.base64 || null,
-        imageMime: photo?.mimeType || "image/jpeg",
+        imageBase64: activePhoto?.base64 || null,
+        imageMime: activePhoto?.mimeType || "image/jpeg",
       });
       setLesson(data.lesson);
       onUpdateProgress(data.progress);
@@ -89,11 +108,65 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
     }
   }
 
+  async function askFollowup(questionText) {
+    const q = questionText.trim();
+    if (!q || followupLoading || !lesson) return;
+    setFollowupInput("");
+    setFollowupLoading(true);
+    try {
+      const data = await api.explainFollowup({
+        subject,
+        lessonTitle: lesson.title || "",
+        lessonContext: `${lesson.simple || ""} ${lesson.example || ""}`,
+        question: q,
+        imageBase64: photo?.base64 || null,
+        imageMime: photo?.mimeType || "image/jpeg",
+      });
+      setFollowups((prev) => [...prev, { q, a: data.answer }]);
+      onUpdateProgress(data.progress);
+      toast("+5 ⭐ Great question!");
+      if (settings.autoSpeak) {
+        speakOutLoud(data.answer, settings.voiceSpeed, { voice: settings.voiceName });
+      }
+    } catch (err) {
+      toast(`Error: ${err.message}`);
+    } finally {
+      setFollowupLoading(false);
+    }
+  }
+
+  function speakFollowupQuestion() {
+    const Ctor = getRecognitionCtor();
+    if (!Ctor) {
+      toast("Voice input works best in Chrome on Android—or type below!");
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    toast("🎤 Ask your question about this lesson...");
+    rec.onresult = (e) => {
+      const heard = (e.results[0][0].transcript || "").trim();
+      if (heard) askFollowup(heard);
+    };
+    rec.onerror = () => toast("Couldn't catch that—try asking again!");
+    try { rec.start(); } catch {}
+  }
+
   return (
     <div className="explain-layout">
       <div className="card explain-input-card">
-        <h2>📚 Lesson Explainer</h2>
-        <p>Type a topic, paste a paragraph, or snap a photo of your textbook page!</p>
+        <div className="card-head-row wrap-row">
+          <div>
+            <h2>📚 Lesson Explainer</h2>
+            <p>Type a topic, paste a paragraph, or snap a photo of your textbook page!</p>
+          </div>
+          {(topic || photo || lesson) && (
+            <button type="button" className="secondary-btn small-btn" onClick={clearAll}>
+              🔄 New Question
+            </button>
+          )}
+        </div>
 
         <div className="subject-chips">
           {SUBJECTS.map(([s, icon]) => (
@@ -128,15 +201,15 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
           rows={4}
           value={topic}
           onChange={(e) => setTopic(e.target.value)}
-          placeholder="Example: Explain photosynthesis like I'm 12, or paste a hard paragraph from your textbook..."
+          placeholder="Example: Explain photosynthesis like I'm 12, or snap a photo and ask 'Solve Question 3'..."
         />
 
         {photo && (
           <div className="photo-preview">
             <img src={photo.dataUrl} alt="Textbook preview" />
             <div className="photo-preview-info">
-              <strong>📸 Photo ready!</strong>
-              <span>Tap "Explain Clearly" to read and explain this page.</span>
+              <strong>📸 Textbook page ready!</strong>
+              <span>Ask questions about this page below — or tap Remove to switch topic.</span>
               <button type="button" className="text-danger-btn" onClick={() => setPhoto(null)}>
                 Remove photo
               </button>
@@ -164,7 +237,12 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
           <span className="quick-label">Try a quick lesson:</span>
           <div className="quick-topic-list">
             {QUICK_TOPICS.map(([t, emoji]) => (
-              <button key={t} type="button" className="mini-chip" onClick={() => runExplain(t)}>
+              <button
+                key={t}
+                type="button"
+                className="mini-chip"
+                onClick={() => runExplain(t, undefined, { dropPhoto: true })}
+              >
                 {emoji} {t}
               </button>
             ))}
@@ -182,7 +260,7 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
           <div className="empty-state">
             <div className="empty-emoji">💡</div>
             <h3>Your clear explanation will appear here</h3>
-            <p>I'll break tough lessons down with simple words, fun real-life examples, key terms to remember, and a quick check question!</p>
+            <p>Snap a textbook page or type a topic, then keep asking as many follow-up questions as you want!</p>
           </div>
         ) : (
           <div>
@@ -240,7 +318,42 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
               </div>
             )}
 
+            {/* Safe YouTube Videos & Web Study Links */}
+            {((lesson.video_links && lesson.video_links.length > 0) || (lesson.web_links && lesson.web_links.length > 0)) && (
+              <div className="lesson-block resources-block">
+                <h4>🎬 Watch Videos &amp; Explore More</h4>
+                {lesson.video_links?.length > 0 && (
+                  <div className="resource-links">
+                    {lesson.video_links.map((v, i) => (
+                      <a key={i} className="resource-chip yt-chip" href={v.url} target="_blank" rel="noreferrer">
+                        ▶️ {v.label}
+                      </a>
+                    ))}
+                  </div>
+                )}
+                {lesson.web_links?.length > 0 && (
+                  <div className="resource-links" style={{ marginTop: 8 }}>
+                    {lesson.web_links.map((w, i) => (
+                      <a key={i} className="resource-chip web-chip" href={w.url} target="_blank" rel="noreferrer">
+                        🌐 {w.label}
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="lesson-followup-row">
+              <button type="button" className="secondary-btn small-btn" onClick={() => runExplain(lastTopic, "dialogue")}>
+                🗣️ Two-Friend Discussion
+              </button>
+              <button
+                type="button"
+                className="primary-btn small-btn"
+                onClick={() => askFollowup(`Grill me with one fun, friendly quiz question about ${lesson.title || lastTopic}—let's do a back-and-forth practice game!`)}
+              >
+                🔥 Grill / Quiz Me!
+              </button>
               <button type="button" className="secondary-btn small-btn" onClick={() => runExplain(lastTopic, "simpler")}>
                 🪄 Explain Even Simpler
               </button>
@@ -250,6 +363,55 @@ export default function ExplainTab({ settings, onUpdateProgress, toast }) {
               <button type="button" className="secondary-btn small-btn" onClick={() => runExplain(lastTopic, "exam-notes")}>
                 📝 Short Exam Notes
               </button>
+            </div>
+
+            {/* Follow-Up Q&A thread (supports multiple questions on same textbook photo!) */}
+            <div className="followup-thread">
+              <h4>❓ Ask More Questions About This {photo ? "Textbook Page" : "Lesson"}</h4>
+              {followups.map((item, idx) => (
+                <div key={idx} className="followup-item">
+                  <div className="followup-q"><strong>You:</strong> {item.q}</div>
+                  <div className="followup-a">
+                    <RichText text={item.a} />
+                    <button
+                      type="button"
+                      className="tiny-action-btn"
+                      onClick={() => speakOutLoud(item.a, settings.voiceSpeed, { voice: settings.voiceName })}
+                    >
+                      🔊 Listen
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {followupLoading && (
+                <div className="followup-a"><span className="thinking-dots"><span /><span /><span /></span></div>
+              )}
+              <form
+                className="chat-input-bar"
+                style={{ borderTop: "none", paddingTop: 8 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  askFollowup(followupInput);
+                }}
+              >
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Ask with voice"
+                  onClick={speakFollowupQuestion}
+                >
+                  🎙️
+                </button>
+                <input
+                  type="text"
+                  value={followupInput}
+                  onChange={(e) => setFollowupInput(e.target.value)}
+                  placeholder="Ask Q1, Q2, or 'Explain step 2'..."
+                />
+                <button type="submit" className="primary-btn small-btn" disabled={followupLoading}>
+                  Ask ➤
+                </button>
+              </form>
             </div>
           </div>
         )}

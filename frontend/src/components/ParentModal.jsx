@@ -97,6 +97,14 @@ export default function ParentModal({
               <input value={form.assistantName} onChange={(e) => setForm({ ...form, assistantName: e.target.value })} />
             </label>
             <label className="field full-field">
+              <span>His Favorite Things / Hobbies (Buddy uses these for fun examples!)</span>
+              <input
+                value={form.studentInterests || ""}
+                onChange={(e) => setForm({ ...form, studentInterests: e.target.value })}
+                placeholder="e.g., cricket, Minecraft, space, drawing"
+              />
+            </label>
+            <label className="field full-field">
               <span>Optional Helper Language (for tricky lesson hints)</span>
               <select value={form.helperLang} onChange={(e) => setForm({ ...form, helperLang: e.target.value })}>
                 <option value="None">English Only (Best for fluency!)</option>
@@ -145,8 +153,8 @@ export default function ParentModal({
         {tab === "ai" && (
           <div>
             <div className="info-callout">
-              🛡️ <strong>Server-Side Security:</strong> Your API key is stored safely inside the <code>backend/.env</code> file on the server—it is <strong>never sent to the tablet browser</strong>! Get a free key at{" "}
-              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a>.
+              <strong>Status:</strong> {aiStatus.configured ? "✅ Live AI Connected" : "⚠️ Demo Mode (API key missing — add GEMINI_API_KEY in Render Environment!)"}<br />
+              🛡️ <strong>Important for Render Free Tier:</strong> Keys pasted below work temporarily until Render restarts/redeploys. To keep it <strong>permanently saved</strong>, add <code>GEMINI_API_KEY</code> and <code>GEMINI_MODEL=gemini-3.5-flash-lite</code> inside <strong>Render Dashboard → buddy-assistant → Environment</strong>!
             </div>
             <div className="form-grid">
               <label className="field full-field">
